@@ -8,6 +8,8 @@
 (define-constant ERR-ALREADY-PAID (err u106))
 (define-constant ERR-INVALID-SEMESTER (err u107))
 (define-constant ERR-WITHDRAWAL-FAILED (err u108))
+(define-constant ERR-SCHOLARSHIP-NOT-FOUND (err u109))
+(define-constant ERR-INVALID-PERCENTAGE (err u110))
 
 (define-data-var total-students uint u0)
 (define-data-var total-fees-collected uint u0)
@@ -81,6 +83,21 @@
 )
 
 (define-data-var next-payment-id uint u1)
+
+(define-map scholarships
+    {
+        student-id: uint,
+        semester: uint,
+    }
+    {
+        scholarship-type: (string-ascii 50),
+        discount-percentage: uint,
+        max-discount-amount: uint,
+        awarded-date: uint,
+        awarded-by: principal,
+        active: bool,
+    }
+)
 
 (define-read-only (get-contract-owner)
     CONTRACT-OWNER
@@ -654,4 +671,111 @@
 
 (define-read-only (get-next-payment-id)
     (var-get next-payment-id)
+)
+
+(define-read-only (get-scholarship
+        (student-id uint)
+        (semester uint)
+    )
+    (map-get? scholarships {
+        student-id: student-id,
+        semester: semester,
+    })
+)
+
+(define-read-only (calculate-scholarship-discount
+        (program (string-ascii 50))
+        (semester uint)
+        (student-id uint)
+    )
+    (match (get-fee-structure program semester)
+        fee-info (match (get-scholarship student-id semester)
+            scholarship-info (if (get active scholarship-info)
+                (let (
+                        (base-fee (get fee-amount fee-info))
+                        (discount-percentage (get discount-percentage scholarship-info))
+                        (max-discount (get max-discount-amount scholarship-info))
+                        (percentage-discount (/ (* base-fee discount-percentage) u100))
+                    )
+                    (if (> percentage-discount max-discount)
+                        max-discount
+                        percentage-discount
+                    )
+                )
+                u0
+            )
+            u0
+        )
+        u0
+    )
+)
+
+(define-read-only (calculate-discounted-fee
+        (program (string-ascii 50))
+        (semester uint)
+        (student-id uint)
+    )
+    (match (get-fee-structure program semester)
+        fee-info (let (
+                (base-fee (get fee-amount fee-info))
+                (late-fee (if (> burn-block-height (get due-date fee-info))
+                    (get late-fee fee-info)
+                    u0
+                ))
+                (scholarship-discount (calculate-scholarship-discount program semester student-id))
+                (discounted-base (- base-fee scholarship-discount))
+            )
+            (+ discounted-base late-fee)
+        )
+        u0
+    )
+)
+
+(define-public (grant-scholarship
+        (student-id uint)
+        (semester uint)
+        (scholarship-type (string-ascii 50))
+        (discount-percentage uint)
+        (max-discount-amount uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (asserts! (<= discount-percentage u100) ERR-INVALID-PERCENTAGE)
+        (asserts! (> discount-percentage u0) ERR-INVALID-PERCENTAGE)
+        (asserts! (> max-discount-amount u0) ERR-INVALID-AMOUNT)
+        (asserts! (is-some (get-student-info student-id)) ERR-NOT-FOUND)
+        (map-set scholarships {
+            student-id: student-id,
+            semester: semester,
+        } {
+            scholarship-type: scholarship-type,
+            discount-percentage: discount-percentage,
+            max-discount-amount: max-discount-amount,
+            awarded-date: burn-block-height,
+            awarded-by: tx-sender,
+            active: true,
+        })
+        (ok true)
+    )
+)
+
+(define-public (revoke-scholarship
+        (student-id uint)
+        (semester uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (match (get-scholarship student-id semester)
+            scholarship-info (begin
+                (map-set scholarships {
+                    student-id: student-id,
+                    semester: semester,
+                }
+                    (merge scholarship-info { active: false })
+                )
+                (ok true)
+            )
+            ERR-SCHOLARSHIP-NOT-FOUND
+        )
+    )
 )
