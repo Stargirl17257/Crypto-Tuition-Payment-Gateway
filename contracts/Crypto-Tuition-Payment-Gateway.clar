@@ -10,6 +10,11 @@
 (define-constant ERR-WITHDRAWAL-FAILED (err u108))
 (define-constant ERR-SCHOLARSHIP-NOT-FOUND (err u109))
 (define-constant ERR-INVALID-PERCENTAGE (err u110))
+(define-constant ERR-INSTALLMENT-NOT-FOUND (err u111))
+(define-constant ERR-INSTALLMENT-ALREADY-EXISTS (err u112))
+(define-constant ERR-INSTALLMENT-NOT-DUE (err u113))
+(define-constant ERR-INVALID-INSTALLMENT-COUNT (err u114))
+(define-constant ERR-INSTALLMENT-PLAN-INACTIVE (err u115))
 
 (define-data-var total-students uint u0)
 (define-data-var total-fees-collected uint u0)
@@ -83,6 +88,7 @@
 )
 
 (define-data-var next-payment-id uint u1)
+(define-data-var next-installment-plan-id uint u1)
 
 (define-map scholarships
     {
@@ -97,6 +103,43 @@
         awarded-by: principal,
         active: bool,
     }
+)
+
+(define-map installment-plans
+    { plan-id: uint }
+    {
+        student-id: uint,
+        semester: uint,
+        total-amount: uint,
+        installment-count: uint,
+        installment-amount: uint,
+        interval-blocks: uint,
+        start-date: uint,
+        created-date: uint,
+        active: bool,
+    }
+)
+
+(define-map installment-payments
+    {
+        plan-id: uint,
+        installment-number: uint,
+    }
+    {
+        due-date: uint,
+        amount: uint,
+        paid: bool,
+        payment-date: uint,
+        payment-id: uint,
+    }
+)
+
+(define-map student-installment-plans
+    {
+        student-id: uint,
+        semester: uint,
+    }
+    { plan-id: uint }
 )
 
 (define-read-only (get-contract-owner)
@@ -600,6 +643,135 @@
     )
 )
 
+(define-private (calculate-next-due-date-helper
+        (installment-number uint)
+        (acc {
+            plan-id: uint,
+            start-date: uint,
+            interval-blocks: uint,
+            next-unpaid: uint,
+            installment-count: uint,
+        })
+    )
+    (let (
+            (plan-id (get plan-id acc))
+            (current-next (get next-unpaid acc))
+            (installment-count (get installment-count acc))
+        )
+        (if (and
+                (> installment-number u0)
+                (<= installment-number installment-count)
+                (is-eq current-next u0)
+            )
+            (match (get-installment-payment plan-id installment-number)
+                payment-data (if (get paid payment-data)
+                    acc
+                    (merge acc { next-unpaid: (+ (get start-date acc)
+                        (* (- installment-number u1) (get interval-blocks acc))
+                    ) }
+                    )
+                )
+                (merge acc { next-unpaid: (+ (get start-date acc)
+                    (* (- installment-number u1) (get interval-blocks acc))
+                ) }
+                )
+            )
+            acc
+        )
+    )
+)
+
+(define-private (check-installment-status-helper
+        (installment-number uint)
+        (acc {
+            plan-id: uint,
+            paid-count: uint,
+            total-count: uint,
+            status: (string-ascii 10),
+        })
+    )
+    (let (
+            (plan-id (get plan-id acc))
+            (total-count (get total-count acc))
+            (current-paid (get paid-count acc))
+        )
+        (if (and
+                (> installment-number u0)
+                (<= installment-number total-count)
+            )
+            (match (get-installment-payment plan-id installment-number)
+                payment-data (if (get paid payment-data)
+                    (merge acc { paid-count: (+ current-paid u1) })
+                    acc
+                )
+                acc
+            )
+            (if (is-eq current-paid total-count)
+                (merge acc { status: "COMPLETED" })
+                acc
+            )
+        )
+    )
+)
+
+(define-private (setup-installment-payments
+        (plan-id uint)
+        (installment-count uint)
+        (installment-amount uint)
+        (start-date uint)
+        (interval-blocks uint)
+    )
+    (fold setup-single-installment (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12) {
+        plan-id: plan-id,
+        installment-amount: installment-amount,
+        start-date: start-date,
+        interval-blocks: interval-blocks,
+        installment-count: installment-count,
+        current-installment: u0,
+    })
+)
+
+(define-private (setup-single-installment
+        (installment-number uint)
+        (acc {
+            plan-id: uint,
+            installment-amount: uint,
+            start-date: uint,
+            interval-blocks: uint,
+            installment-count: uint,
+            current-installment: uint,
+        })
+    )
+    (let (
+            (plan-id (get plan-id acc))
+            (installment-count (get installment-count acc))
+            (current-installment (get current-installment acc))
+        )
+        (if (and
+                (> installment-number u0)
+                (<= installment-number installment-count)
+                (is-eq current-installment (- installment-number u1))
+            )
+            (let ((due-date (+ (get start-date acc)
+                    (* (- installment-number u1) (get interval-blocks acc))
+                )))
+                (map-set installment-payments {
+                    plan-id: plan-id,
+                    installment-number: installment-number,
+                } {
+                    due-date: due-date,
+                    amount: (get installment-amount acc),
+                    paid: false,
+                    payment-date: u0,
+                    payment-id: u0,
+                })
+                (merge acc { current-installment: installment-number })
+            )
+            acc
+        )
+    )
+)
+
 (define-public (withdraw-funds (amount uint))
     (begin
         (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
@@ -671,6 +843,75 @@
 
 (define-read-only (get-next-payment-id)
     (var-get next-payment-id)
+)
+
+(define-read-only (get-installment-plan (plan-id uint))
+    (map-get? installment-plans { plan-id: plan-id })
+)
+
+(define-read-only (get-student-installment-plan
+        (student-id uint)
+        (semester uint)
+    )
+    (match (map-get? student-installment-plans {
+        student-id: student-id,
+        semester: semester,
+    })
+        plan-ref (get-installment-plan (get plan-id plan-ref))
+        none
+    )
+)
+
+(define-read-only (get-installment-payment
+        (plan-id uint)
+        (installment-number uint)
+    )
+    (map-get? installment-payments {
+        plan-id: plan-id,
+        installment-number: installment-number,
+    })
+)
+
+(define-read-only (calculate-next-installment-due-date (plan-id uint))
+    (match (get-installment-plan plan-id)
+        plan-data (let (
+                (start-date (get start-date plan-data))
+                (interval-blocks (get interval-blocks plan-data))
+                (installment-count (get installment-count plan-data))
+                (result (fold calculate-next-due-date-helper
+                    (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12) {
+                    plan-id: plan-id,
+                    start-date: start-date,
+                    interval-blocks: interval-blocks,
+                    next-unpaid: u0,
+                    installment-count: installment-count,
+                }))
+            )
+            (some (get next-unpaid result))
+        )
+        none
+    )
+)
+
+(define-read-only (get-installment-plan-status (plan-id uint))
+    (match (get-installment-plan plan-id)
+        plan-data (if (get active plan-data)
+            (let (
+                    (total-count (get installment-count plan-data))
+                    (result (fold check-installment-status-helper
+                        (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12) {
+                        plan-id: plan-id,
+                        paid-count: u0,
+                        total-count: total-count,
+                        status: "ACTIVE",
+                    }))
+                )
+                (get status result)
+            )
+            "INACTIVE"
+        )
+        "NOT-FOUND"
+    )
 )
 
 (define-read-only (get-scholarship
@@ -776,6 +1017,161 @@
                 (ok true)
             )
             ERR-SCHOLARSHIP-NOT-FOUND
+        )
+    )
+)
+
+(define-public (create-installment-plan
+        (student-id uint)
+        (semester uint)
+        (installment-count uint)
+        (interval-blocks uint)
+        (start-date uint)
+    )
+    (let ((plan-id (var-get next-installment-plan-id)))
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (asserts! (and (> installment-count u0) (<= installment-count u12))
+            ERR-INVALID-INSTALLMENT-COUNT
+        )
+        (asserts! (> interval-blocks u0) ERR-INVALID-AMOUNT)
+        (asserts! (>= start-date burn-block-height) ERR-INVALID-AMOUNT)
+        (asserts! (is-some (get-student-info student-id)) ERR-NOT-FOUND)
+        (asserts! (is-none (get-student-installment-plan student-id semester))
+            ERR-INSTALLMENT-ALREADY-EXISTS
+        )
+        (match (get-student-info student-id)
+            student-data (let ((program (get program student-data)))
+                (match (get-fee-structure program semester)
+                    fee-info (let (
+                            (total-fee (calculate-total-fee program semester))
+                            (installment-amount (/ total-fee installment-count))
+                        )
+                        (map-set installment-plans { plan-id: plan-id } {
+                            student-id: student-id,
+                            semester: semester,
+                            total-amount: total-fee,
+                            installment-count: installment-count,
+                            installment-amount: installment-amount,
+                            interval-blocks: interval-blocks,
+                            start-date: start-date,
+                            created-date: burn-block-height,
+                            active: true,
+                        })
+                        (map-set student-installment-plans {
+                            student-id: student-id,
+                            semester: semester,
+                        } { plan-id: plan-id }
+                        )
+                        (let ((setup-result (setup-installment-payments plan-id installment-count
+                                installment-amount start-date
+                                interval-blocks
+                            )))
+                            (var-set next-installment-plan-id (+ plan-id u1))
+                            (ok plan-id)
+                        )
+                    )
+                    ERR-NOT-FOUND
+                )
+            )
+            ERR-NOT-FOUND
+        )
+    )
+)
+
+(define-public (pay-installment
+        (plan-id uint)
+        (installment-number uint)
+    )
+    (match (get-installment-plan plan-id)
+        plan-data (begin
+            (asserts! (get active plan-data) ERR-INSTALLMENT-PLAN-INACTIVE)
+            (let ((student-id (get student-id plan-data)))
+                (match (get-student-info student-id)
+                    student-info (begin
+                        (asserts!
+                            (is-eq tx-sender (get wallet-address student-info))
+                            ERR-OWNER-ONLY
+                        )
+                        (asserts! (not (var-get contract-paused))
+                            ERR-PAYMENT-FAILED
+                        )
+                        (match (get-installment-payment plan-id installment-number)
+                            payment-data (begin
+                                (asserts! (not (get paid payment-data))
+                                    ERR-ALREADY-PAID
+                                )
+                                (asserts!
+                                    (<= (get due-date payment-data)
+                                        burn-block-height
+                                    )
+                                    ERR-INSTALLMENT-NOT-DUE
+                                )
+                                (let (
+                                        (amount (get amount payment-data))
+                                        (payment-id (var-get next-payment-id))
+                                        (semester (get semester plan-data))
+                                    )
+                                    (try! (stx-transfer? amount tx-sender
+                                        (as-contract tx-sender)
+                                    ))
+                                    (map-set installment-payments {
+                                        plan-id: plan-id,
+                                        installment-number: installment-number,
+                                    }
+                                        (merge payment-data {
+                                            paid: true,
+                                            payment-date: burn-block-height,
+                                            payment-id: payment-id,
+                                        })
+                                    )
+                                    (map-set payment-history { payment-id: payment-id } {
+                                        student-id: student-id,
+                                        semester: semester,
+                                        amount: amount,
+                                        payment-date: burn-block-height,
+                                        payment-method: "STX",
+                                        transaction-id: "INSTALLMENT-STX",
+                                    })
+                                    (var-set next-payment-id (+ payment-id u1))
+                                    (var-set total-fees-collected
+                                        (+ (var-get total-fees-collected) amount)
+                                    )
+                                    (update-semester-totals semester amount)
+                                    (ok amount)
+                                )
+                            )
+                            ERR-INSTALLMENT-NOT-FOUND
+                        )
+                    )
+                    ERR-NOT-FOUND
+                )
+            )
+        )
+        ERR-INSTALLMENT-NOT-FOUND
+    )
+)
+
+(define-public (deactivate-installment-plan
+        (student-id uint)
+        (semester uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (match (get-student-installment-plan student-id semester)
+            plan-data (let ((plan-id (get plan-id
+                    (unwrap!
+                        (map-get? student-installment-plans {
+                            student-id: student-id,
+                            semester: semester,
+                        })
+                        ERR-INSTALLMENT-NOT-FOUND
+                    ))))
+                (map-set installment-plans { plan-id: plan-id }
+                    (merge plan-data { active: false })
+                )
+                (ok true)
+            )
+            ERR-INSTALLMENT-NOT-FOUND
         )
     )
 )
