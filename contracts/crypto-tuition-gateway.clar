@@ -1,11 +1,11 @@
-;; Crypto Tuition Payment Gateway with Integrated Grading System
-;; A comprehensive smart contract for educational institutions to manage
-;; tuition payments, student enrollment, course management, and academic grading.
 
-;; CONTRACT OWNER
+
+
+
+
 (define-constant CONTRACT-OWNER tx-sender)
 
-;; PAYMENT SYSTEM ERROR CONSTANTS
+
 (define-constant ERR-OWNER-ONLY (err u100))
 (define-constant ERR-NOT-FOUND (err u101))
 (define-constant ERR-ALREADY-EXISTS (err u102))
@@ -16,7 +16,7 @@
 (define-constant ERR-INVALID-SEMESTER (err u107))
 (define-constant ERR-CONTRACT-PAUSED (err u108))
 
-;; GRADING SYSTEM ERROR CONSTANTS
+
 (define-constant ERR-NOT-INSTRUCTOR (err u200))
 (define-constant ERR-STUDENT-NOT-FOUND (err u201))
 (define-constant ERR-COURSE-NOT-FOUND (err u202))
@@ -25,15 +25,17 @@
 (define-constant ERR-NOT-ENROLLED (err u205))
 (define-constant ERR-COURSE-INACTIVE (err u206))
 (define-constant ERR-INVALID-CREDITS (err u207))
+(define-constant ERR-TOO-MANY-COURSES (err u208))
+(define-constant ERR-GRADE-ALREADY-RECORDED (err u209))
 
-;; GRADE POINT CONSTANTS (multiplied by 100 for precision)
-(define-constant GRADE-A u400)  ;; 4.00
-(define-constant GRADE-B u300)  ;; 3.00
-(define-constant GRADE-C u200)  ;; 2.00
-(define-constant GRADE-D u100)  ;; 1.00
-(define-constant GRADE-F u0)    ;; 0.00
 
-;; SYSTEM STATE VARIABLES
+(define-constant GRADE-A u400)
+(define-constant GRADE-B u300)
+(define-constant GRADE-C u200)
+(define-constant GRADE-D u100)
+(define-constant GRADE-F u0)
+
+
 (define-data-var total-students uint u0)
 (define-data-var total-fees-collected uint u0)
 (define-data-var contract-paused bool false)
@@ -41,7 +43,7 @@
 (define-data-var course-counter uint u0)
 (define-data-var next-payment-id uint u1)
 
-;; STUDENT MANAGEMENT
+
 (define-map students
     { student-id: uint }
     {
@@ -59,7 +61,7 @@
     { student-id: uint }
 )
 
-;; TUITION FEE STRUCTURE
+
 (define-map fee-structure
     {
         program: (string-ascii 50),
@@ -73,7 +75,7 @@
     }
 )
 
-;; PAYMENT TRACKING
+
 (define-map student-payments
     {
         student-id: uint,
@@ -101,7 +103,7 @@
     }
 )
 
-;; SEMESTER TOTALS
+
 (define-map semester-totals
     { semester: uint }
     {
@@ -111,9 +113,9 @@
     }
 )
 
-;; GRADING SYSTEM DATA STRUCTURES
 
-;; INSTRUCTOR REGISTRY
+
+
 (define-map instructors
     principal
     { 
@@ -124,7 +126,7 @@
     }
 )
 
-;; COURSE REGISTRY
+
 (define-map courses
     uint
     { 
@@ -137,7 +139,7 @@
     }
 )
 
-;; COURSE ENROLLMENT TRACKING
+
 (define-map enrollments 
     { student: principal, course-id: uint, semester: uint }
     { 
@@ -150,31 +152,36 @@
     }
 )
 
-;; STUDENT GPA TRACKING (per semester)
+(define-map student-semester-courses
+    { student: principal, semester: uint }
+    (list 40 uint)
+)
+
+
 (define-map student-gpa
     { student: principal, semester: uint }
     { 
         total-points: uint, 
         total-credits: uint, 
-        gpa: uint,  ;; multiplied by 100 for precision
+        gpa: uint,
         courses-completed: uint,
         last-updated: uint 
     }
 )
 
-;; CUMULATIVE GPA TRACKING
+
 (define-map student-cumulative-gpa
     { student: principal }
     {
         total-points: uint,
         total-credits: uint,
-        cumulative-gpa: uint,  ;; multiplied by 100 for precision
+        cumulative-gpa: uint,
         total-courses: uint,
         last-updated: uint
     }
 )
 
-;; READ-ONLY FUNCTIONS - SYSTEM INFO
+
 
 (define-read-only (get-contract-owner)
     CONTRACT-OWNER
@@ -200,7 +207,7 @@
     (stx-get-balance (as-contract tx-sender))
 )
 
-;; READ-ONLY FUNCTIONS - STUDENT INFO
+
 
 (define-read-only (get-student-info (student-id uint))
     (map-get? students { student-id: student-id })
@@ -213,7 +220,7 @@
     )
 )
 
-;; READ-ONLY FUNCTIONS - PAYMENT INFO
+
 
 (define-read-only (get-fee-structure
         (program (string-ascii 50))
@@ -250,7 +257,7 @@
     )
 )
 
-;; READ-ONLY FUNCTIONS - GRADING SYSTEM
+
 
 (define-read-only (is-instructor (wallet principal))
     (match (map-get? instructors wallet)
@@ -277,6 +284,15 @@
         course-id: course-id,
         semester: semester
     })
+)
+
+(define-read-only (get-student-semester-course-ids (student principal) (semester uint))
+    (default-to (list)
+        (map-get? student-semester-courses {
+            student: student,
+            semester: semester
+        })
+    )
 )
 
 (define-read-only (get-student-semester-gpa (student principal) (semester uint))
@@ -313,7 +329,7 @@
     )
 )
 
-;; PUBLIC FUNCTIONS - SYSTEM ADMINISTRATION
+
 
 (define-public (toggle-contract-pause)
     (begin
@@ -332,7 +348,7 @@
     )
 )
 
-;; PUBLIC FUNCTIONS - STUDENT MANAGEMENT
+
 
 (define-public (register-student
         (wallet-address principal)
@@ -375,7 +391,7 @@
     )
 )
 
-;; PUBLIC FUNCTIONS - FEE STRUCTURE MANAGEMENT
+
 
 (define-public (set-fee-structure
         (program (string-ascii 50))
@@ -401,7 +417,7 @@
     )
 )
 
-;; PUBLIC FUNCTIONS - PAYMENT PROCESSING
+
 
 (define-public (pay-tuition-stx (semester uint))
     (let ((student-data (unwrap! (get-student-by-address tx-sender) ERR-NOT-FOUND)))
@@ -498,7 +514,7 @@
     )
 )
 
-;; PUBLIC FUNCTIONS - GRADING SYSTEM ADMINISTRATION
+
 
 (define-public (authorize-instructor
         (instructor-wallet principal)
@@ -568,7 +584,7 @@
     )
 )
 
-;; PUBLIC FUNCTIONS - COURSE ENROLLMENT
+
 
 (define-public (enroll-student-in-course
         (student-wallet principal)
@@ -579,28 +595,37 @@
         (asserts! (is-instructor tx-sender) ERR-NOT-INSTRUCTOR)
         (let ((course-data (unwrap! (get-course-info course-id) ERR-COURSE-NOT-FOUND)))
             (asserts! (get active course-data) ERR-COURSE-INACTIVE)
-            (asserts! 
+            (asserts!
                 (is-none (get-enrollment student-wallet course-id semester))
                 ERR-ALREADY-ENROLLED
             )
-            (map-set enrollments {
-                student: student-wallet,
-                course-id: course-id,
-                semester: semester
-            } {
-                enrolled: true,
-                grade: "",
-                grade-points: u0,
-                instructor: tx-sender,
-                enrollment-date: burn-block-height,
-                credits: (get credits course-data)
-            })
-            (ok true)
+            (let (
+                (key { student: student-wallet, semester: semester })
+                (course-ids (default-to (list) (map-get? student-semester-courses key)))
+            )
+                (asserts! (< (len course-ids) u40) ERR-TOO-MANY-COURSES)
+                (map-set student-semester-courses key
+                    (unwrap! (as-max-len? (append course-ids course-id) u40) ERR-TOO-MANY-COURSES)
+                )
+                (map-set enrollments {
+                    student: student-wallet,
+                    course-id: course-id,
+                    semester: semester
+                } {
+                    enrolled: true,
+                    grade: "",
+                    grade-points: u0,
+                    instructor: tx-sender,
+                    enrollment-date: burn-block-height,
+                    credits: (get credits course-data)
+                })
+                (ok true)
+            )
         )
     )
 )
 
-;; PUBLIC FUNCTIONS - GRADE RECORDING
+
 
 (define-public (record-grade
         (student-wallet principal)
@@ -610,7 +635,7 @@
     )
     (begin
         (asserts! (is-instructor tx-sender) ERR-NOT-INSTRUCTOR)
-        (asserts! 
+        (asserts!
             (or (is-eq grade "A")
                 (or (is-eq grade "B")
                     (or (is-eq grade "C")
@@ -625,7 +650,11 @@
         (match (get-enrollment student-wallet course-id semester)
             enrollment-data (begin
                 (asserts! (get enrolled enrollment-data) ERR-NOT-ENROLLED)
-                (let ((grade-points (get-grade-points grade)))
+                (asserts! (is-eq (get grade enrollment-data) "") ERR-GRADE-ALREADY-RECORDED)
+                (let (
+                    (grade-points (get-grade-points grade))
+                    (credits (get credits enrollment-data))
+                )
                     (map-set enrollments {
                         student: student-wallet,
                         course-id: course-id,
@@ -634,8 +663,8 @@
                         grade: grade,
                         grade-points: grade-points
                     }))
-                    (update-student-gpa student-wallet semester)
-                    (update-cumulative-gpa student-wallet)
+                    (update-student-semester-gpa-for-course student-wallet semester grade-points credits)
+                    (update-cumulative-gpa-for-course student-wallet grade-points credits)
                     (ok true)
                 )
             )
@@ -644,7 +673,7 @@
     )
 )
 
-;; PRIVATE FUNCTIONS
+
 
 (define-private (update-semester-totals
         (semester uint)
@@ -665,43 +694,66 @@
 )
 
 
-;; Simplified GPA calculation functions
-(define-private (update-student-gpa (student principal) (semester uint))
-    ;; Simplified version - would need full enrollment iteration in production
+(define-private (update-student-semester-gpa-for-course
+        (student principal)
+        (semester uint)
+        (grade-points uint)
+        (credits uint)
+    )
     (let (
-        (gpa-record {
+        (existing (default-to {
             total-points: u0,
             total-credits: u0,
             gpa: u0,
             courses-completed: u0,
+            last-updated: u0
+        } (map-get? student-gpa { student: student, semester: semester })))
+        (new-total-points (+ (get total-points existing) (* grade-points credits)))
+        (new-total-credits (+ (get total-credits existing) credits))
+        (new-courses-completed (+ (get courses-completed existing) u1))
+        (new-gpa (calculate-gpa new-total-points new-total-credits))
+    )
+        (map-set student-gpa { student: student, semester: semester } {
+            total-points: new-total-points,
+            total-credits: new-total-credits,
+            gpa: new-gpa,
+            courses-completed: new-courses-completed,
             last-updated: burn-block-height
         })
-    )
-        (map-set student-gpa {
-            student: student,
-            semester: semester
-        } gpa-record)
-        u0
+        new-gpa
     )
 )
 
-(define-private (update-cumulative-gpa (student principal))
-    ;; Simplified version - would need full enrollment iteration in production
+(define-private (update-cumulative-gpa-for-course
+        (student principal)
+        (grade-points uint)
+        (credits uint)
+    )
     (let (
-        (cumulative-record {
+        (existing (default-to {
             total-points: u0,
             total-credits: u0,
             cumulative-gpa: u0,
             total-courses: u0,
+            last-updated: u0
+        } (map-get? student-cumulative-gpa { student: student })))
+        (new-total-points (+ (get total-points existing) (* grade-points credits)))
+        (new-total-credits (+ (get total-credits existing) credits))
+        (new-total-courses (+ (get total-courses existing) u1))
+        (new-gpa (calculate-gpa new-total-points new-total-credits))
+    )
+        (map-set student-cumulative-gpa { student: student } {
+            total-points: new-total-points,
+            total-credits: new-total-credits,
+            cumulative-gpa: new-gpa,
+            total-courses: new-total-courses,
             last-updated: burn-block-height
         })
-    )
-        (map-set student-cumulative-gpa { student: student } cumulative-record)
-        u0
+        new-gpa
     )
 )
 
-;; PUBLIC FUNCTIONS - FUNDS WITHDRAWAL
+
 
 (define-public (withdraw-funds (amount uint))
     (begin
